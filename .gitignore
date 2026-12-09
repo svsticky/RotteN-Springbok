@@ -2,3 +2,5 @@
 results/*
 !results/.gitkeep
 __pycache__/
+.DS_Store
+._*

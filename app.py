@@ -1,5 +1,8 @@
 import os
-import pandas as pd
+import csv
+import itertools
+import random
+from collections import Counter
 import datetime
 from flask import Flask, redirect, url_for, session, request, render_template, flash, send_from_directory, jsonify
 from authlib.integrations.flask_client import OAuth
@@ -65,40 +68,43 @@ def cleanup_old_results(days=1):
                 except Exception as e:
                     print(f"⚠️ Failed to delete {filename}: {e}")
 
-def load_names(input_csv_path, column_name="Name"):
-    """Read the CSV and return a Series with one name per participant."""
-    # Detect the delimiter based on the header line: the newer export
-    # format uses ';', older exports use ','.
-    with open(input_csv_path, 'r', encoding='utf-8-sig') as f:
-        header_line = f.readline()
-    delimiter = ';' if ';' in header_line else ','
+# Fair randomness from the operating system, for the draw
+rng = random.SystemRandom()
 
+# Koala exports split the name into a first and last name column, in English
+# or Dutch, and may include extra columns (e.g. "Op Wachtlijst") that we ignore.
+NAME_COLUMNS = [('First Name', 'Last Name'), ('Voornaam', 'Achternaam')]
+
+
+def load_names(input_csv_path, column_name="Name"):
+    """Read the CSV and return a list with one name per participant."""
     # utf-8-sig: skip the byte order mark that exports often start with,
     # otherwise the first column would not be recognised.
-    df = pd.read_csv(input_csv_path, sep=delimiter, encoding='utf-8-sig')
-    df.columns = df.columns.str.strip()
+    with open(input_csv_path, 'r', encoding='utf-8-sig', newline='') as f:
+        # Detect the delimiter based on the header line: the newer export
+        # format uses ';', older exports use ','.
+        header_line = f.readline()
+        delimiter = ';' if ';' in header_line else ','
+        f.seek(0)
+        reader = csv.DictReader(f, delimiter=delimiter)
+        reader.fieldnames = [c.strip() for c in (reader.fieldnames or [])]
+        columns = reader.fieldnames
 
-    # Koala exports split the name into a first and last name column, in
-    # English ("First Name"/"Last Name") or Dutch ("Voornaam"/"Achternaam"),
-    # and may include extra columns (e.g. "Op Wachtlijst", "Pizza preference")
-    # that we don't care about here. Combine the first and last name into a
-    # single "Name" column so the rest of the logic (and the output format)
-    # stays unchanged.
-    for first_col, last_col in [('First Name', 'Last Name'), ('Voornaam', 'Achternaam')]:
-        if first_col in df.columns and last_col in df.columns:
-            # fillna(''): an empty cell would otherwise become the text "nan"
-            first_names = df[first_col].fillna('').astype(str).str.strip()
-            last_names = df[last_col].fillna('').astype(str).str.strip()
-            df[column_name] = (first_names + ' ' + last_names).str.strip()
-            break
+        # Which columns hold the name: first + last name, or a single "Name" column
+        name_columns = next(([first, last] for first, last in NAME_COLUMNS
+                             if first in columns and last in columns), None)
+        if name_columns is None:
+            if column_name not in columns:
+                raise ValueError(f"Column '{column_name}' (or 'Voornaam' and 'Achternaam') not found in the CSV file")
+            name_columns = [column_name]
 
-    # Ensure the column exists
-    if column_name not in df.columns:
-        raise ValueError(f"Column '{column_name}' (or 'Voornaam' and 'Achternaam') not found in the CSV file")
-
-    # Get the list of names from the specified column, skipping empty rows
-    people_list = df[column_name].fillna('').astype(str).str.strip()
-    return people_list[people_list != ''].reset_index(drop=True)
+        names = []
+        for row in reader:
+            # "or ''": a short row has no value (None) for the missing columns
+            name = ' '.join((row.get(c) or '').strip() for c in name_columns).strip()
+            if name:  # skip empty rows
+                names.append(name)
+    return names
 
 
 def select_and_process_csv(input_csv_path, column_name="Name", n=45):
@@ -108,29 +114,18 @@ def select_and_process_csv(input_csv_path, column_name="Name", n=45):
     if len(people_list) < n:
         raise ValueError(f"Not enough people in the list to select {n} people")
 
-    # Randomly select 'n' people
-    selected_people = people_list.sample(n=n)
-    
-    # Select the remaining people from the dataframe
-    remaining_people = people_list[~people_list.index.isin(selected_people.index)]
+    # Shuffle everyone: the first n are selected, the rest is the remaining list in random order
+    shuffled = rng.sample(people_list, len(people_list))
+    return shuffled[:n], shuffled[n:]
 
-    # Shuffle the remaining people
-    remaining_people = remaining_people.sample(frac=1).reset_index(drop=True)
-    
-    # Remove the index from the selected people to prevent ordering issues
-    selected_people = selected_people.reset_index(drop=True)
-
-    return selected_people, remaining_people
 
 def write_results_to_csv(selected_people, remaining_people, output_file_path):
-    # Create a DataFrame with selected and remaining people
-    results_df = pd.DataFrame({
-        'Selected People': pd.Series(selected_people),
-        'Remaining People': pd.Series(remaining_people)
-    })
-
-    # Write DataFrame to CSV
-    results_df.to_csv(output_file_path, index=False)
+    # Two columns side by side; the shorter column is filled up with empty cells
+    with open(output_file_path, 'w', encoding='utf-8', newline='') as f:
+        writer = csv.writer(f)
+        writer.writerow(['Selected People', 'Remaining People'])
+        for selected, remaining in itertools.zip_longest(selected_people, remaining_people, fillvalue=''):
+            writer.writerow([selected, remaining])
 
 @app.route('/', methods=['GET', 'POST'])
 @login_required
@@ -213,8 +208,8 @@ def preview():
     finally:
         os.remove(filepath)
 
-    duplicates = sorted(names[names.duplicated()].unique())
-    return jsonify(names=list(names), duplicates=duplicates)
+    duplicates = sorted(name for name, count in Counter(names).items() if count > 1)
+    return jsonify(names=names, duplicates=duplicates)
 
 @app.route("/login")
 def login():
