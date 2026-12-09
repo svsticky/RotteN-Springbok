@@ -1,6 +1,12 @@
+# RotteN Springbok
+
+Randomly selects a number of people from a list, with a live reveal of the names. Log in with your Koala account,
+upload a CSV, check the participants, choose how many people to select and start the draw. The result (selected
+and remaining people, in order) can be downloaded as a CSV and is deleted after one day.
+
 # Environment variables
 
-Please copy the sample.env and set the port of the website.
+Please copy the sample.env to .env and set the port of the website, the OAuth settings for Koala and a SECRET_KEY.
 
 # Docker
 
@@ -11,4 +17,11 @@ After starting, you can find the application on localhost:<port in the .env>
 
 # CSV
 
-The format of the CSV to upload must have a column named "Name" with the names below it.
+The easiest way: export the enrollments of an activity from Koala and upload that file as is. The app recognises:
+
+- a Koala export with "Voornaam" and "Achternaam" columns (Dutch) or "First Name" and "Last Name" (English);
+- any CSV with a column named "Name" with the names below it.
+
+Both ";" and "," work as separator. Other columns (such as "Op Wachtlijst") are ignored, and so are empty rows.
+After choosing the file, the app shows the participants it found, so you can check them before starting the draw.
+Names that appear more than once are marked.

@@ -13,11 +13,19 @@
         <div class="left">
             <h1 class="font-medium text-xl">RotteN Springbok</h1>
             <h2>Random Name Selection</h2>
+            <a href="{{ url_for('logout') }}" class="text-sm text-gray-400 underline hover:text-white">Log out</a>
         </div>
         <img src="https://public.svsticky.nl/logos/logo_compact_outline_wit.svg" class="h-24">
     </header>
-    <main class="flex justify-center items-center flex-grow">
+    <main class="flex justify-center items-start flex-grow gap-10 p-5">
         <form action="/" method="POST" enctype="multipart/form-data" class="w-96">
+            <!-- Errors from the server (e.g. not enough people) -->
+            {% with messages = get_flashed_messages() %}
+            {% for message in messages %}
+            <div class="rounded bg-red-900 text-red-100 p-2.5 mb-5">{{ message }}</div>
+            {% endfor %}
+            {% endwith %}
+
             <label for="file" class="block mb-1">Upload CSV file:</label>
             <input type="file" name="file" id="file" accept=".csv" required class="block rounded w-full mb-5 bg-gray-900 file:mr-5 file:p-2.5 file:font-medium file:bg-blue-600 file:border-none file:text-white hover:file:cursor-pointer hover:file:bg-blue-50 hover:file:text-blue-700">
 
@@ -34,9 +42,70 @@
                 <option value="5">5 seconds</option>
             </select>
 
-            <button type="submit" class="block text-lg font-medium bg-blue-600 p-2.5 w-full rounded-lg hover:bg-blue-50 hover:text-blue-700">Start!</button>
+            <button type="submit" id="start" class="block text-lg font-medium bg-blue-600 p-2.5 w-full rounded-lg hover:bg-blue-50 hover:text-blue-700 disabled:opacity-40 disabled:pointer-events-none">Start!</button>
         </form>
+
+        <!-- Participants read from the CSV, so you can check them before the draw -->
+        <section id="preview" class="hidden w-96">
+            <h3 class="font-medium text-lg mb-1"><span id="preview-count"></span> participants loaded</h3>
+            <p id="preview-duplicates" class="hidden rounded bg-yellow-900 text-yellow-100 p-2.5 mb-3"></p>
+            <ol id="preview-names" class="list-decimal list-inside bg-gray-900 rounded p-2.5 max-h-96 overflow-y-auto text-gray-300"></ol>
+        </section>
     </main>
+
+    <script>
+        const fileInput = document.getElementById('file');
+        const numPeople = document.getElementById('num_people');
+        const startButton = document.getElementById('start');
+        const preview = document.getElementById('preview');
+
+        // As soon as a CSV is chosen: let the server read it and show who is in it
+        fileInput.addEventListener('change', async () => {
+            preview.classList.add('hidden');
+            if (!fileInput.files.length) return;
+
+            const data = new FormData();
+            data.append('file', fileInput.files[0]);
+            let result;
+            try {
+                const response = await fetch('/preview', { method: 'POST', body: data });
+                result = await response.json();
+            } catch {
+                // e.g. logged out: the server sends the login page instead of JSON
+                result = { error: 'Could not read the file. Refresh the page and try again.' };
+            }
+
+            const list = document.getElementById('preview-names');
+            const duplicates = document.getElementById('preview-duplicates');
+            list.replaceChildren();
+            duplicates.classList.add('hidden');
+            preview.classList.remove('hidden');
+
+            if (result.error) {
+                document.getElementById('preview-count').textContent = '0';
+                duplicates.textContent = result.error;
+                duplicates.classList.remove('hidden');
+                startButton.disabled = true;
+                return;
+            }
+
+            document.getElementById('preview-count').textContent = result.names.length;
+            for (const name of result.names) {
+                const item = document.createElement('li');
+                item.textContent = name;
+                if (result.duplicates.includes(name)) item.className = 'text-yellow-300';
+                list.append(item);
+            }
+            if (result.duplicates.length) {
+                duplicates.textContent = 'Appears more than once: ' + result.duplicates.join(', ');
+                duplicates.classList.remove('hidden');
+            }
+
+            // You can't select more people than there are
+            numPeople.max = result.names.length;
+            startButton.disabled = false;
+        });
+    </script>
 </body>
 
 </html>
