@@ -1,7 +1,7 @@
 import os
 import pandas as pd
 import datetime
-from flask import Flask, redirect, url_for, session, request, render_template, flash, send_from_directory
+from flask import Flask, redirect, url_for, session, request, render_template, flash, send_from_directory, jsonify
 from authlib.integrations.flask_client import OAuth
 from werkzeug.utils import secure_filename
 import uuid
@@ -65,7 +65,8 @@ def cleanup_old_results(days=1):
                 except Exception as e:
                     print(f"⚠️ Failed to delete {filename}: {e}")
 
-def select_and_process_csv(input_csv_path, column_name="Name", n=45):
+def load_names(input_csv_path, column_name="Name"):
+    """Read the CSV and return a Series with one name per participant."""
     # Detect the delimiter based on the header line: the newer export
     # format uses ';', older exports use ','.
     with open(input_csv_path, 'r', encoding='utf-8-sig') as f:
@@ -97,7 +98,11 @@ def select_and_process_csv(input_csv_path, column_name="Name", n=45):
 
     # Get the list of names from the specified column, skipping empty rows
     people_list = df[column_name].fillna('').astype(str).str.strip()
-    people_list = people_list[people_list != '']
+    return people_list[people_list != ''].reset_index(drop=True)
+
+
+def select_and_process_csv(input_csv_path, column_name="Name", n=45):
+    people_list = load_names(input_csv_path, column_name)
 
     # Ensure there are enough people to select
     if len(people_list) < n:
@@ -189,6 +194,27 @@ def index():
                 flash(str(e))
                 return redirect(request.url)
     return render_template('index.html')
+
+@app.route('/preview', methods=['POST'])
+@login_required
+def preview():
+    """Read an uploaded CSV and return the participants, so they can be checked before the draw."""
+    file = request.files.get('file')
+    if not file or not allowed_file(file.filename):
+        return jsonify(error='Please choose a CSV file'), 400
+
+    # Unique name, so two people previewing at the same time don't clash
+    filepath = os.path.join(app.config['UPLOAD_FOLDER'], f'preview_{uuid.uuid4()}.csv')
+    file.save(filepath)
+    try:
+        names = load_names(filepath)
+    except Exception as e:
+        return jsonify(error=str(e)), 400
+    finally:
+        os.remove(filepath)
+
+    duplicates = sorted(names[names.duplicated()].unique())
+    return jsonify(names=list(names), duplicates=duplicates)
 
 @app.route("/login")
 def login():

@@ -7,71 +7,9 @@
     <title>Random Name Selection - Results</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.9.3/dist/confetti.browser.min.js"></script>
-
-    <script type="text/javascript">
-        window.onload = function() {
-            function revealNames(elementId, delay, onComplete) {
-                // Show names
-                const names = document.querySelectorAll(`#${elementId} .name`);
-                let index = 0;
-
-                const interval = setInterval(() => {
-                    if (index < names.length) {
-                        names[index].style.display = 'block'; // Show the name
-                        index++;
-                    } else {
-                        clearInterval(interval); // Stop the interval when all names are shown
-                        if (onComplete) onComplete();
-                    }
-                }, delay);
-            }
-
-            // Celebrate once all the selected people have been revealed
-            function celebrate() {
-                if (typeof confetti !== 'function') return;
-
-                const duration = 3 * 1000;
-                const animationEnd = Date.now() + duration;
-                const defaults = { startVelocity: 30, spread: 360, ticks: 60, zIndex: 100 };
-
-                function randomInRange(min, max) {
-                    return Math.random() * (max - min) + min;
-                }
-
-                const interval = setInterval(() => {
-                    const timeLeft = animationEnd - Date.now();
-
-                    if (timeLeft <= 0) {
-                        return clearInterval(interval);
-                    }
-
-                    const particleCount = 50 * (timeLeft / duration);
-                    confetti(Object.assign({}, defaults, {
-                        particleCount,
-                        origin: { x: randomInRange(0.1, 0.3), y: Math.random() - 0.2 }
-                    }));
-                    confetti(Object.assign({}, defaults, {
-                        particleCount,
-                        origin: { x: randomInRange(0.7, 0.9), y: Math.random() - 0.2 }
-                    }));
-                }, 250);
-            }
-
-            // Get the delay value from the server (passed from Flask)
-            const delay = {{ delay }};
-
-            // Reveal selected names with the delay specified by the user, then celebrate
-            revealNames('selected-people', delay, celebrate);
-            // Reveal remaining names after the selected names with the same delay
-            setTimeout(() => {
-                document.getElementById('remaining-people-header').style.display = 'block';
-                revealNames('remaining-people', delay);
-            }, delay * {{ 1 + selected_people|length }});
-        };
-    </script>
 </head>
 
-<body class="bg-gray-800 text-white h-full w-full flex flex-col">
+<body class="bg-gray-800 text-white min-h-full w-full flex flex-col">
     <header class="p-5 w-full flex justify-between items-center">
         <div class="left">
             <h1 class="font-medium text-xxl">RotteN Springbok</h1>
@@ -81,24 +19,128 @@
     </header>
     <nav class="justify-center mb-3 flex gap-3 text-gray-400">
         <a href="/" class="underline hover:text-white">Go back</a>
-        <a href="{{ url_for('download_file', filename=results_filename) }}" class="underline hover:text-white">Download CSV</a> <!-- Download button -->
+        <a href="{{ url_for('download_file', filename=results_filename) }}" class="underline hover:text-white">Download CSV</a>
+        <button id="show-all" class="underline hover:text-white">Show all</button>
     </nav>
-    <main class="text-center">
-        <h3 class="text-3xl font-bold mb-2">Selected People</h3>
-        <div id="selected-people">
-            {% for person in selected_people %}
-            <div class="name hidden text-lg">{{ person }}</div>
-            {% endfor %}
-        </div>
 
-        <h3 id="remaining-people-header" class="hidden text-3xl font-bold mt-5 mb-2">Remaining People</h3>
-        <div id="remaining-people">
-            {% for person in remaining_people %}
-            <div class="name hidden text-lg">{{ person }}</div>
+    <!-- The newest name, big; stays at the top while you scroll -->
+    <div class="sticky top-0 z-10 bg-gray-800 py-4 text-center border-b border-gray-700">
+        <div id="spotlight-name" class="text-5xl font-bold h-14">&nbsp;</div>
+        <div id="spotlight-count" class="text-gray-400 h-6"></div>
+    </div>
+
+    <main class="flex-grow flex flex-col items-center px-5 pb-10">
+        <h3 class="text-3xl font-bold mt-5 mb-3">Selected People</h3>
+        <!-- All names are in place from the start (invisible), so nothing shifts when they appear -->
+        <ol id="selected-people" class="grid grid-cols-[repeat(auto-fill,minmax(15rem,1fr))] gap-x-6 gap-y-1 w-full max-w-7xl">
+            {% for person in selected_people %}
+            <li class="name invisible text-lg" data-name="{{ person }}"><span class="text-gray-400 tabular-nums">{{ loop.index }}.</span> {{ person }}</li>
             {% endfor %}
-        </div>
+        </ol>
+
+        {% if remaining_people|length %}
+        <section id="remaining" class="invisible w-full max-w-7xl flex flex-col items-center">
+            <h3 class="text-2xl font-bold mt-8 mb-3">Remaining People</h3>
+            <ol id="remaining-people" class="grid grid-cols-[repeat(auto-fill,minmax(13rem,1fr))] gap-x-6 gap-y-1 w-full text-gray-300">
+                {% for person in remaining_people %}
+                <li class="name invisible" data-name="{{ person }}"><span class="text-gray-500 tabular-nums">{{ loop.index }}.</span> {{ person }}</li>
+                {% endfor %}
+            </ol>
+        </section>
+        {% endif %}
     </main>
 
+    <script>
+        const delay = {{ delay }}; // milliseconds, chosen on the previous page
+        const spotlightName = document.getElementById('spotlight-name');
+        const spotlightCount = document.getElementById('spotlight-count');
+        const selected = [...document.querySelectorAll('#selected-people .name')];
+        const remaining = [...document.querySelectorAll('#remaining-people .name')];
+        const remainingSection = document.getElementById('remaining');
+        let timer = null;
+        let celebrated = false;
+
+        function spotlight(name, count) {
+            spotlightName.textContent = name;
+            spotlightCount.textContent = count;
+        }
+
+        function show(item) {
+            item.classList.remove('invisible');
+            // Only scrolls when the name is off screen, so the page follows the draw
+            item.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
+
+        // Reveal the names one by one, then call onDone
+        function reveal(items, label, onDone) {
+            let index = 0;
+            function next() {
+                if (index >= items.length) return onDone();
+                const item = items[index];
+                show(item);
+                spotlight(item.dataset.name, `${label} ${index + 1} / ${items.length}`);
+                index++;
+                timer = setTimeout(next, delay);
+            }
+            next();
+        }
+
+        // Celebrate once all the selected people have been revealed
+        function celebrate() {
+            if (celebrated || typeof confetti !== 'function') return;
+            celebrated = true;
+
+            const duration = 3 * 1000;
+            const animationEnd = Date.now() + duration;
+            const defaults = { startVelocity: 30, spread: 360, ticks: 60, zIndex: 100 };
+
+            function randomInRange(min, max) {
+                return Math.random() * (max - min) + min;
+            }
+
+            const interval = setInterval(() => {
+                const timeLeft = animationEnd - Date.now();
+
+                if (timeLeft <= 0) {
+                    return clearInterval(interval);
+                }
+
+                const particleCount = 50 * (timeLeft / duration);
+                confetti(Object.assign({}, defaults, {
+                    particleCount,
+                    origin: { x: randomInRange(0.1, 0.3), y: Math.random() - 0.2 }
+                }));
+                confetti(Object.assign({}, defaults, {
+                    particleCount,
+                    origin: { x: randomInRange(0.7, 0.9), y: Math.random() - 0.2 }
+                }));
+            }, 250);
+        }
+
+        function done() {
+            spotlight(`All ${selected.length} selected!`, remaining.length ? `${remaining.length} remaining` : '');
+        }
+
+        // Selected people first, then celebrate, then the remaining people
+        reveal(selected, 'Selected', () => {
+            spotlight(`All ${selected.length} selected!`, '');
+            celebrate();
+            if (!remaining.length) return;
+            timer = setTimeout(() => {
+                remainingSection.classList.remove('invisible');
+                reveal(remaining, 'Remaining', done);
+            }, delay);
+        });
+
+        // Skip the reveal and show everything at once
+        document.getElementById('show-all').addEventListener('click', () => {
+            clearTimeout(timer);
+            selected.concat(remaining).forEach((item) => item.classList.remove('invisible'));
+            remainingSection?.classList.remove('invisible');
+            done();
+            celebrate();
+        });
+    </script>
 </body>
 
 </html>
