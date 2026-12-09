@@ -72,24 +72,32 @@ def select_and_process_csv(input_csv_path, column_name="Name", n=45):
         header_line = f.readline()
     delimiter = ';' if ';' in header_line else ','
 
-    df = pd.read_csv(input_csv_path, sep=delimiter)
+    # utf-8-sig: skip the byte order mark that exports often start with,
+    # otherwise the first column would not be recognised.
+    df = pd.read_csv(input_csv_path, sep=delimiter, encoding='utf-8-sig')
+    df.columns = df.columns.str.strip()
 
-    # Newer export format splits the name into "First Name" and "Last Name"
-    # columns, and may include extra columns (e.g. "On Waiting List",
-    # "Pizza preference") that we don't care about here. Combine the first
-    # and last name into a single "Name" column so the rest of the logic
-    # (and the output format) stays unchanged.
-    if 'First Name' in df.columns and 'Last Name' in df.columns:
-        first_names = df['First Name'].astype(str).str.strip()
-        last_names = df['Last Name'].astype(str).str.strip()
-        df[column_name] = (first_names + ' ' + last_names).str.strip()
+    # Koala exports split the name into a first and last name column, in
+    # English ("First Name"/"Last Name") or Dutch ("Voornaam"/"Achternaam"),
+    # and may include extra columns (e.g. "Op Wachtlijst", "Pizza preference")
+    # that we don't care about here. Combine the first and last name into a
+    # single "Name" column so the rest of the logic (and the output format)
+    # stays unchanged.
+    for first_col, last_col in [('First Name', 'Last Name'), ('Voornaam', 'Achternaam')]:
+        if first_col in df.columns and last_col in df.columns:
+            # fillna(''): an empty cell would otherwise become the text "nan"
+            first_names = df[first_col].fillna('').astype(str).str.strip()
+            last_names = df[last_col].fillna('').astype(str).str.strip()
+            df[column_name] = (first_names + ' ' + last_names).str.strip()
+            break
 
     # Ensure the column exists
     if column_name not in df.columns:
-        raise ValueError(f"Column '{column_name}' not found in the CSV file")
+        raise ValueError(f"Column '{column_name}' (or 'Voornaam' and 'Achternaam') not found in the CSV file")
 
-    # Get the list of names from the specified column
-    people_list = df[column_name]
+    # Get the list of names from the specified column, skipping empty rows
+    people_list = df[column_name].fillna('').astype(str).str.strip()
+    people_list = people_list[people_list != '']
 
     # Ensure there are enough people to select
     if len(people_list) < n:
